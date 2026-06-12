@@ -28,6 +28,14 @@ public interface MultiSiteRegistrationRepository extends JpaRepository<MultiSite
                                @Param("monthStart") LocalDateTime monthStart,
                                @Param("monthEnd") LocalDateTime monthEnd);
 
+    @Query("SELECT COUNT(m) FROM MultiSiteRegistration m WHERE m.doctor = :doctor " +
+           "AND m.status IN :statuses " +
+           "AND m.startTime >= :monthStart AND m.startTime < :monthEnd")
+    long countByDoctorAndStatusesAndMonth(@Param("doctor") Doctor doctor,
+                                          @Param("statuses") List<MultiSiteRegistration.RegistrationStatus> statuses,
+                                          @Param("monthStart") LocalDateTime monthStart,
+                                          @Param("monthEnd") LocalDateTime monthEnd);
+
     @Query("SELECT m FROM MultiSiteRegistration m WHERE m.status = :status")
     List<MultiSiteRegistration> findByStatus(@Param("status") MultiSiteRegistration.RegistrationStatus status);
 

@@ -28,6 +28,14 @@ public interface ConsultationApplicationRepository extends JpaRepository<Consult
                                @Param("monthStart") LocalDateTime monthStart,
                                @Param("monthEnd") LocalDateTime monthEnd);
 
+    @Query("SELECT COUNT(c) FROM ConsultationApplication c WHERE c.doctor = :doctor " +
+           "AND c.status IN :statuses " +
+           "AND c.startTime >= :monthStart AND c.startTime < :monthEnd")
+    long countByDoctorAndStatusesAndMonth(@Param("doctor") Doctor doctor,
+                                          @Param("statuses") List<ConsultationApplication.ApplicationStatus> statuses,
+                                          @Param("monthStart") LocalDateTime monthStart,
+                                          @Param("monthEnd") LocalDateTime monthEnd);
+
     @Query("SELECT c FROM ConsultationApplication c WHERE c.status = :status")
     List<ConsultationApplication> findByStatus(@Param("status") ConsultationApplication.ApplicationStatus status);
 

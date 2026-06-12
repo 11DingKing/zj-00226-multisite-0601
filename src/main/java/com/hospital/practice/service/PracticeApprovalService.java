@@ -125,11 +125,17 @@ public class PracticeApprovalService {
         LocalDateTime monthStart = currentMonth.atDay(1).atStartOfDay();
         LocalDateTime monthEnd = currentMonth.plusMonths(1).atDay(1).atStartOfDay();
 
-        long consultCount = consultationApplicationRepository.countByDoctorAndMonth(
-                doctor, ConsultationApplication.ApplicationStatus.LEADER_APPROVED, monthStart, monthEnd);
+        List<ConsultationApplication.ApplicationStatus> inTransitStatuses = List.of(
+                ConsultationApplication.ApplicationStatus.PENDING,
+                ConsultationApplication.ApplicationStatus.DEPT_APPROVED,
+                ConsultationApplication.ApplicationStatus.MED_APPROVED,
+                ConsultationApplication.ApplicationStatus.LEADER_APPROVED
+        );
+        long consultCount = consultationApplicationRepository.countByDoctorAndStatusesAndMonth(
+                doctor, inTransitStatuses, monthStart, monthEnd);
         if (consultCount >= monthlyConsultLimit) {
             frequencyWarning = true;
-            frequencyWarningMessage = "该医生本月外出会诊已达" + consultCount + "次，超过月度上限" + monthlyConsultLimit + "次";
+            frequencyWarningMessage = "该医生本月外出会诊已达" + consultCount + "次（含待审批在途），超过月度上限" + monthlyConsultLimit + "次";
         }
 
         return new ConflictCheckResult(hasConflict, details, frequencyWarning, frequencyWarningMessage);
@@ -145,6 +151,28 @@ public class PracticeApprovalService {
             currentLevel = determineNextLevelForMultiSite(request.getBusinessId());
         } else {
             currentLevel = determineNextLevelForConsultation(request.getBusinessId());
+        }
+
+        if (businessType == ApprovalRecord.BusinessType.CONSULTATION
+                && result == ApprovalRecord.ApprovalResult.APPROVED
+                && currentLevel == ApprovalRecord.ApprovalLevel.VICE_PRESIDENT) {
+            ConsultationApplication app = consultationApplicationRepository.findById(request.getBusinessId())
+                    .orElseThrow(() -> new RuntimeException("会诊申请不存在"));
+            YearMonth currentMonth = YearMonth.from(app.getStartTime());
+            LocalDateTime monthStart = currentMonth.atDay(1).atStartOfDay();
+            LocalDateTime monthEnd = currentMonth.plusMonths(1).atDay(1).atStartOfDay();
+            List<ConsultationApplication.ApplicationStatus> inTransitStatuses = List.of(
+                    ConsultationApplication.ApplicationStatus.PENDING,
+                    ConsultationApplication.ApplicationStatus.DEPT_APPROVED,
+                    ConsultationApplication.ApplicationStatus.MED_APPROVED,
+                    ConsultationApplication.ApplicationStatus.LEADER_APPROVED
+            );
+            long consultCount = consultationApplicationRepository.countByDoctorAndStatusesAndMonth(
+                    app.getDoctor(), inTransitStatuses, monthStart, monthEnd);
+            if (consultCount >= monthlyConsultLimit) {
+                throw new RuntimeException("最终审批未通过：该医生本月外出会诊已达" + consultCount
+                        + "次（含待审批在途），超过月度上限" + monthlyConsultLimit + "次");
+            }
         }
 
         ApprovalRecord record = ApprovalRecord.builder()
@@ -270,7 +298,7 @@ public class PracticeApprovalService {
             long consultCount = consultationApplicationRepository.countByDoctorAndMonth(
                     doctor, ConsultationApplication.ApplicationStatus.LEADER_APPROVED, start, end);
             long violationCount = violationRepository.countByDoctorAndPeriod(doctor, start, end);
-            stats.add(new StatItem(doctor.getName(), multiCount + consultCount, violationCount));
+            stats.add(new StatItem(doctor.getName(), multiCount + consultCount, violationCount, multiCount, consultCount));
         }
         return stats;
     }
@@ -288,9 +316,9 @@ public class PracticeApprovalService {
         long violationCount = violationRepository.countByDoctorAndPeriod(doctor, start, end);
 
         return List.of(
-                new StatItem("多点执业", multiCount, 0),
-                new StatItem("外出会诊", consultCount, 0),
-                new StatItem("违规", violationCount, violationCount)
+                new StatItem("多点执业备案", multiCount, 0, multiCount, 0),
+                new StatItem("单次外出会诊", consultCount, 0, 0, consultCount),
+                new StatItem("违规", violationCount, violationCount, 0, 0)
         );
     }
 
@@ -306,16 +334,17 @@ public class PracticeApprovalService {
             List<Doctor> deptDoctors = allDoctors.stream()
                     .filter(d -> d.getDepartment().equals(dept)).toList();
 
-            long totalOuting = 0;
+            long totalMulti = 0;
+            long totalConsult = 0;
             long totalViolation = 0;
             for (Doctor d : deptDoctors) {
-                totalOuting += multiSiteRegistrationRepository.countByDoctorAndMonth(
+                totalMulti += multiSiteRegistrationRepository.countByDoctorAndMonth(
                         d, MultiSiteRegistration.RegistrationStatus.LEADER_APPROVED, start, end);
-                totalOuting += consultationApplicationRepository.countByDoctorAndMonth(
+                totalConsult += consultationApplicationRepository.countByDoctorAndMonth(
                         d, ConsultationApplication.ApplicationStatus.LEADER_APPROVED, start, end);
                 totalViolation += violationRepository.countByDoctorAndPeriod(d, start, end);
             }
-            stats.add(new StatItem(dept, totalOuting, totalViolation));
+            stats.add(new StatItem(dept, totalMulti + totalConsult, totalViolation, totalMulti, totalConsult));
         }
         return stats;
     }
