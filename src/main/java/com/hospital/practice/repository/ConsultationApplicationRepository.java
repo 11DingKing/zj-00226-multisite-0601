@@ -32,4 +32,12 @@ public interface ConsultationApplicationRepository extends JpaRepository<Consult
     List<ConsultationApplication> findByStatus(@Param("status") ConsultationApplication.ApplicationStatus status);
 
     List<ConsultationApplication> findByDoctorDepartment(String department);
+
+    @Query("SELECT c FROM ConsultationApplication c WHERE c.status = :status " +
+           "AND c.receiptStatus = :receiptStatus " +
+           "AND c.endTime < :deadline")
+    List<ConsultationApplication> findByStatusAndReceiptStatusAndEndTimeBefore(
+            @Param("status") ConsultationApplication.ApplicationStatus status,
+            @Param("receiptStatus") ConsultationApplication.ReceiptStatus receiptStatus,
+            @Param("deadline") LocalDateTime deadline);
 }

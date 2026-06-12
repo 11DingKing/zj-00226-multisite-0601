@@ -37,7 +37,7 @@ public class Violation {
     private String handlingResult;
 
     public enum ViolationType {
-        UNAUTHORIZED_PRACTICE, ILLEGAL_CONSULTATION_FEE, OTHER
+        UNAUTHORIZED_PRACTICE, ILLEGAL_CONSULTATION_FEE, LATE_RECEIPT, OTHER
     }
 
     public enum HandlingStatus {

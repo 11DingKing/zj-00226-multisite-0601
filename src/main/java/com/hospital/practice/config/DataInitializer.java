@@ -20,6 +20,8 @@ public class DataInitializer implements CommandLineRunner {
     private final ConsultationApplicationRepository consultationApplicationRepository;
     private final ApprovalRecordRepository approvalRecordRepository;
     private final ViolationRepository violationRepository;
+    private final ConsultationReceiptRepository consultationReceiptRepository;
+    private final ConsultationEvaluationRepository consultationEvaluationRepository;
 
     @Override
     @Transactional
@@ -195,6 +197,50 @@ public class DataInitializer implements CommandLineRunner {
                         .violationTime(LocalDateTime.of(2026, 6, 5, 10, 0))
                         .violationType(Violation.ViolationType.UNAUTHORIZED_PRACTICE)
                         .handlingStatus(Violation.HandlingStatus.PENDING)
+                        .build()
+        ));
+
+        app1.setReceiptStatus(ConsultationApplication.ReceiptStatus.SUBMITTED);
+        consultationApplicationRepository.save(app1);
+        app7.setReceiptStatus(ConsultationApplication.ReceiptStatus.SUBMITTED);
+        consultationApplicationRepository.save(app7);
+
+        ConsultationReceipt receipt1 = consultationReceiptRepository.save(
+                ConsultationReceipt.builder()
+                        .application(app1)
+                        .actualArrivalTime(LocalDateTime.of(2026, 6, 13, 13, 55))
+                        .consultationTarget("王某某，男，65岁，冠心病、心力衰竭")
+                        .processSummary("患者因反复胸闷气促入院，心脏超声提示EF35%。详细询问病史，查阅各项检查资料，调整心衰治疗方案，建议加用ARNI类药物，优化利尿剂使用。向患者及家属交待病情及注意事项。会诊过程顺利，达到预期会诊目的。")
+                        .submittedAt(LocalDateTime.of(2026, 6, 13, 18, 30))
+                        .status(ConsultationReceipt.ReceiptStatus.NORMAL)
+                        .build());
+
+        ConsultationReceipt receipt7 = consultationReceiptRepository.save(
+                ConsultationReceipt.builder()
+                        .application(app7)
+                        .actualArrivalTime(LocalDateTime.of(2026, 6, 14, 8, 10))
+                        .consultationTarget("李某某，女，72岁，右膝关节骨性关节炎")
+                        .processSummary("患者右膝关节疼痛3年，加重1月。查体：右膝内翻畸形，活动受限。X线示关节间隙明显狭窄。建议行人工全膝关节置换术，完善术前检查，评估手术风险。已与患者及家属沟通手术方案及预后。")
+                        .submittedAt(LocalDateTime.of(2026, 6, 14, 17, 45))
+                        .status(ConsultationReceipt.ReceiptStatus.NORMAL)
+                        .build());
+
+        consultationEvaluationRepository.saveAll(List.of(
+                ConsultationEvaluation.builder()
+                        .application(app1)
+                        .score(5)
+                        .comment("张主任医术精湛，态度认真负责，会诊意见非常专业，对我们临床诊治帮助很大！")
+                        .evaluator("市三院心内科 陈主任")
+                        .evaluatedAt(LocalDateTime.of(2026, 6, 14, 10, 0))
+                        .flagForAttention(false)
+                        .build(),
+                ConsultationEvaluation.builder()
+                        .application(app7)
+                        .score(2)
+                        .comment("会诊迟到，沟通不够充分，部分检查建议不切实际。")
+                        .evaluator("市骨科医院 医务科")
+                        .evaluatedAt(LocalDateTime.of(2026, 6, 15, 9, 30))
+                        .flagForAttention(true)
                         .build()
         ));
     }

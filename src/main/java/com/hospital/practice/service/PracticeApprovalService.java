@@ -23,9 +23,17 @@ public class PracticeApprovalService {
     private final ApprovalRecordRepository approvalRecordRepository;
     private final ScheduleRepository scheduleRepository;
     private final ViolationRepository violationRepository;
+    private final ConsultationReceiptRepository consultationReceiptRepository;
+    private final ConsultationEvaluationRepository consultationEvaluationRepository;
 
     @Value("${app.monthly-consult-limit}")
     private int monthlyConsultLimit;
+
+    @Value("${app.receipt-deadline-hours}")
+    private int receiptDeadlineHours;
+
+    @Value("${app.low-score-threshold}")
+    private int lowScoreThreshold;
 
     @Transactional
     public MultiSiteRegistration submitMultiSiteRegistration(MultiSiteRegistrationRequest request) {
@@ -310,5 +318,193 @@ public class PracticeApprovalService {
             stats.add(new StatItem(dept, totalOuting, totalViolation));
         }
         return stats;
+    }
+
+    @Transactional
+    public ConsultationReceipt submitReceipt(ConsultationReceiptRequest request) {
+        ConsultationApplication app = consultationApplicationRepository.findById(request.getApplicationId())
+                .orElseThrow(() -> new RuntimeException("会诊申请不存在"));
+
+        if (app.getStatus() != ConsultationApplication.ApplicationStatus.LEADER_APPROVED) {
+            throw new RuntimeException("只有审批通过的会诊才能提交回执");
+        }
+
+        if (app.getReceiptStatus() == ConsultationApplication.ReceiptStatus.SUBMITTED) {
+            throw new RuntimeException("该会诊已提交回执，不可重复提交");
+        }
+
+        if (consultationReceiptRepository.findByApplicationId(request.getApplicationId()).isPresent()) {
+            throw new RuntimeException("该会诊已存在回执记录");
+        }
+
+        LocalDateTime deadline = app.getEndTime().plusHours(receiptDeadlineHours);
+        boolean isOverdue = LocalDateTime.now().isAfter(deadline);
+
+        ConsultationReceipt receipt = ConsultationReceipt.builder()
+                .application(app)
+                .actualArrivalTime(request.getActualArrivalTime())
+                .consultationTarget(request.getConsultationTarget())
+                .processSummary(request.getProcessSummary())
+                .submittedAt(LocalDateTime.now())
+                .status(isOverdue ? ConsultationReceipt.ReceiptStatus.OVERDUE : ConsultationReceipt.ReceiptStatus.NORMAL)
+                .build();
+
+        app.setReceiptStatus(ConsultationApplication.ReceiptStatus.SUBMITTED);
+        consultationApplicationRepository.save(app);
+
+        if (isOverdue) {
+            Violation violation = Violation.builder()
+                    .doctor(app.getDoctor())
+                    .description("外出会诊（" + app.getTargetInstitution() + "，" + app.getStartTime().toLocalDate() + "）逾期未按时提交回执")
+                    .violationTime(deadline)
+                    .violationType(Violation.ViolationType.LATE_RECEIPT)
+                    .handlingStatus(Violation.HandlingStatus.PENDING)
+                    .build();
+            violationRepository.save(violation);
+        }
+
+        return consultationReceiptRepository.save(receipt);
+    }
+
+    @Transactional
+    public ConsultationEvaluation submitEvaluation(ConsultationEvaluationRequest request) {
+        ConsultationApplication app = consultationApplicationRepository.findById(request.getApplicationId())
+                .orElseThrow(() -> new RuntimeException("会诊申请不存在"));
+
+        if (app.getStatus() != ConsultationApplication.ApplicationStatus.LEADER_APPROVED) {
+            throw new RuntimeException("只有审批通过的会诊才能提交评价");
+        }
+
+        if (app.getReceiptStatus() != ConsultationApplication.ReceiptStatus.SUBMITTED) {
+            throw new RuntimeException("请先提交会诊回执再进行评价");
+        }
+
+        if (consultationEvaluationRepository.findByApplicationId(request.getApplicationId()).isPresent()) {
+            throw new RuntimeException("该会诊已存在评价记录");
+        }
+
+        boolean flagForAttention = request.getScore() < lowScoreThreshold;
+
+        ConsultationEvaluation evaluation = ConsultationEvaluation.builder()
+                .application(app)
+                .score(request.getScore())
+                .comment(request.getComment())
+                .evaluator(request.getEvaluator())
+                .evaluatedAt(LocalDateTime.now())
+                .flagForAttention(flagForAttention)
+                .build();
+
+        return consultationEvaluationRepository.save(evaluation);
+    }
+
+    @Transactional
+    public int processOverdueReceipts() {
+        LocalDateTime deadline = LocalDateTime.now().minusHours(receiptDeadlineHours);
+
+        List<ConsultationApplication> overdueApps = consultationApplicationRepository
+                .findByStatusAndReceiptStatusAndEndTimeBefore(
+                        ConsultationApplication.ApplicationStatus.LEADER_APPROVED,
+                        ConsultationApplication.ReceiptStatus.PENDING,
+                        deadline);
+
+        int count = 0;
+        for (ConsultationApplication app : overdueApps) {
+            app.setReceiptStatus(ConsultationApplication.ReceiptStatus.OVERDUE);
+            consultationApplicationRepository.save(app);
+
+            LocalDateTime violationTime = app.getEndTime().plusHours(receiptDeadlineHours);
+            Violation violation = Violation.builder()
+                    .doctor(app.getDoctor())
+                    .description("外出会诊（" + app.getTargetInstitution() + "，" + app.getStartTime().toLocalDate() + "）超过" + receiptDeadlineHours + "小时未提交回执")
+                    .violationTime(violationTime)
+                    .violationType(Violation.ViolationType.LATE_RECEIPT)
+                    .handlingStatus(Violation.HandlingStatus.PENDING)
+                    .build();
+            violationRepository.save(violation);
+            count++;
+        }
+
+        return count;
+    }
+
+    public List<QualityStatItem> getQualityStatsByDepartment(String department, YearMonth month) {
+        LocalDateTime start = month.atDay(1).atStartOfDay();
+        LocalDateTime end = month.plusMonths(1).atDay(1).atStartOfDay();
+
+        List<Doctor> doctors = doctorRepository.findByDepartment(department);
+        List<QualityStatItem> stats = new ArrayList<>();
+        for (Doctor doctor : doctors) {
+            stats.add(calculateDoctorQualityStats(doctor, start, end));
+        }
+        return stats;
+    }
+
+    public QualityStatItem getQualityStatsByDoctor(Long doctorId, YearMonth month) {
+        Doctor doctor = doctorRepository.findById(doctorId)
+                .orElseThrow(() -> new RuntimeException("医生不存在"));
+        LocalDateTime start = month.atDay(1).atStartOfDay();
+        LocalDateTime end = month.plusMonths(1).atDay(1).atStartOfDay();
+        return calculateDoctorQualityStats(doctor, start, end);
+    }
+
+    public List<QualityStatItem> getQualityDepartmentSummary(YearMonth month) {
+        LocalDateTime start = month.atDay(1).atStartOfDay();
+        LocalDateTime end = month.plusMonths(1).atDay(1).atStartOfDay();
+
+        List<Doctor> allDoctors = doctorRepository.findByActiveTrue();
+        var departments = allDoctors.stream().map(Doctor::getDepartment).distinct().toList();
+
+        List<QualityStatItem> stats = new ArrayList<>();
+        for (String dept : departments) {
+            List<Doctor> deptDoctors = allDoctors.stream()
+                    .filter(d -> d.getDepartment().equals(dept)).toList();
+
+            long totalConsultations = 0;
+            long receiptSubmittedCount = 0;
+            long overdueCount = 0;
+            double totalScore = 0;
+            int evaluatedCount = 0;
+            long lowScoreCount = 0;
+            long flaggedCount = 0;
+
+            for (Doctor d : deptDoctors) {
+                QualityStatItem docStat = calculateDoctorQualityStats(d, start, end);
+                totalConsultations += docStat.getTotalConsultations();
+                receiptSubmittedCount += docStat.getReceiptSubmittedCount();
+                overdueCount += docStat.getOverdueCount();
+                if (docStat.getAverageScore() > 0) {
+                    totalScore += docStat.getAverageScore() * docStat.getTotalConsultations();
+                    evaluatedCount += docStat.getTotalConsultations();
+                }
+                lowScoreCount += docStat.getLowScoreCount();
+                flaggedCount += docStat.getFlaggedCount();
+            }
+
+            double avgScore = evaluatedCount > 0 ? totalScore / evaluatedCount : 0.0;
+            stats.add(new QualityStatItem(dept, totalConsultations, receiptSubmittedCount,
+                    overdueCount, Math.round(avgScore * 100.0) / 100.0, lowScoreCount, flaggedCount));
+        }
+        return stats;
+    }
+
+    private QualityStatItem calculateDoctorQualityStats(Doctor doctor, LocalDateTime start, LocalDateTime end) {
+        long totalConsultations = consultationApplicationRepository.countByDoctorAndMonth(
+                doctor, ConsultationApplication.ApplicationStatus.LEADER_APPROVED, start, end);
+
+        long receiptSubmittedCount = consultationReceiptRepository.countByDoctorAndPeriod(doctor, start, end);
+
+        long overdueCount = consultationReceiptRepository.countByDoctorAndStatusAndPeriod(
+                doctor, ConsultationReceipt.ReceiptStatus.OVERDUE, start, end);
+
+        Double avgScoreObj = consultationEvaluationRepository.findAverageScoreByDoctorAndPeriod(doctor, start, end);
+        double averageScore = avgScoreObj != null ? Math.round(avgScoreObj * 100.0) / 100.0 : 0.0;
+
+        long lowScoreCount = consultationEvaluationRepository.countLowScoreByDoctorAndPeriod(
+                doctor, lowScoreThreshold, start, end);
+
+        long flaggedCount = consultationEvaluationRepository.countFlaggedByDoctorAndPeriod(doctor, start, end);
+
+        return new QualityStatItem(doctor.getName(), totalConsultations, receiptSubmittedCount,
+                overdueCount, averageScore, lowScoreCount, flaggedCount);
     }
 }

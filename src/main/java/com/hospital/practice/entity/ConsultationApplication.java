@@ -39,6 +39,15 @@ public class ConsultationApplication {
 
     private String rejectReason;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private ReceiptStatus receiptStatus = ReceiptStatus.PENDING;
+
+    public enum ReceiptStatus {
+        PENDING, SUBMITTED, OVERDUE
+    }
+
     public enum ApplicationStatus {
         PENDING, DEPT_APPROVED, MED_APPROVED, LEADER_APPROVED, REJECTED, CANCELLED
     }
