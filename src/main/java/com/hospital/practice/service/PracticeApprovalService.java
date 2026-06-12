@@ -3,6 +3,7 @@ package com.hospital.practice.service;
 import com.hospital.practice.dto.*;
 import com.hospital.practice.entity.*;
 import com.hospital.practice.repository.*;
+import com.hospital.practice.util.TimeRangeUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -12,6 +13,7 @@ import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -40,6 +42,8 @@ public class PracticeApprovalService {
         Doctor doctor = doctorRepository.findById(request.getDoctorId())
                 .orElseThrow(() -> new RuntimeException("医生不存在"));
 
+        TimeRangeUtils.validateTimeRange(request.getStartTime(), request.getEndTime(), "多点执业备案时段");
+
         ConflictCheckResult conflict = checkConflicts(doctor, request.getStartTime(), request.getEndTime());
         if (conflict.isHasConflict()) {
             throw new RuntimeException("时段冲突，无法提交: " + String.join("; ", conflict.getConflictDetails()));
@@ -61,6 +65,8 @@ public class PracticeApprovalService {
     public ConsultationApplication submitConsultationApplication(ConsultationApplicationRequest request) {
         Doctor doctor = doctorRepository.findById(request.getDoctorId())
                 .orElseThrow(() -> new RuntimeException("医生不存在"));
+
+        TimeRangeUtils.validateTimeRange(request.getStartTime(), request.getEndTime(), "外出会诊时段");
 
         ConflictCheckResult conflict = checkConflicts(doctor, request.getStartTime(), request.getEndTime());
         if (conflict.isHasConflict()) {
@@ -84,10 +90,15 @@ public class PracticeApprovalService {
     }
 
     public ConflictCheckResult checkConflicts(Doctor doctor, LocalDateTime startTime, LocalDateTime endTime) {
+        TimeRangeUtils.validateTimeRange(startTime, endTime, "申请时段");
+
         List<String> details = new ArrayList<>();
         boolean hasConflict = false;
 
-        List<Schedule> scheduleConflicts = scheduleRepository.findOverlapping(doctor, startTime, endTime);
+        List<Schedule> scheduleCandidates = scheduleRepository.findPotentiallyOverlapping(doctor, startTime, endTime);
+        List<Schedule> scheduleConflicts = scheduleCandidates.stream()
+                .filter(s -> TimeRangeUtils.overlaps(s.getStartTime(), s.getEndTime(), startTime, endTime))
+                .collect(Collectors.toList());
         if (!scheduleConflicts.isEmpty()) {
             hasConflict = true;
             details.add("申请时段与本院排班冲突(" + scheduleConflicts.size() + "条排班)");
@@ -99,8 +110,11 @@ public class PracticeApprovalService {
                 MultiSiteRegistration.RegistrationStatus.MED_APPROVED,
                 MultiSiteRegistration.RegistrationStatus.LEADER_APPROVED
         );
-        List<MultiSiteRegistration> multiSiteConflicts =
-                multiSiteRegistrationRepository.findOverlapping(doctor, activeStatuses, startTime, endTime);
+        List<MultiSiteRegistration> multiSiteCandidates =
+                multiSiteRegistrationRepository.findPotentiallyOverlapping(doctor, activeStatuses, startTime, endTime);
+        List<MultiSiteRegistration> multiSiteConflicts = multiSiteCandidates.stream()
+                .filter(m -> TimeRangeUtils.overlaps(m.getStartTime(), m.getEndTime(), startTime, endTime))
+                .collect(Collectors.toList());
         if (!multiSiteConflicts.isEmpty()) {
             hasConflict = true;
             details.add("申请时段与已有多点执业备案冲突(" + multiSiteConflicts.size() + "条备案)");
@@ -112,8 +126,11 @@ public class PracticeApprovalService {
                 ConsultationApplication.ApplicationStatus.MED_APPROVED,
                 ConsultationApplication.ApplicationStatus.LEADER_APPROVED
         );
-        List<ConsultationApplication> consultConflicts =
-                consultationApplicationRepository.findOverlapping(doctor, activeAppStatuses, startTime, endTime);
+        List<ConsultationApplication> consultCandidates =
+                consultationApplicationRepository.findPotentiallyOverlapping(doctor, activeAppStatuses, startTime, endTime);
+        List<ConsultationApplication> consultConflicts = consultCandidates.stream()
+                .filter(c -> TimeRangeUtils.overlaps(c.getStartTime(), c.getEndTime(), startTime, endTime))
+                .collect(Collectors.toList());
         if (!consultConflicts.isEmpty()) {
             hasConflict = true;
             details.add("申请时段与已有外出会诊申请冲突(" + consultConflicts.size() + "条申请)");
@@ -147,10 +164,32 @@ public class PracticeApprovalService {
         ApprovalRecord.ApprovalResult result = ApprovalRecord.ApprovalResult.valueOf(request.getResult());
 
         ApprovalRecord.ApprovalLevel currentLevel;
+        LocalDateTime businessStartTime;
+        LocalDateTime businessEndTime;
+        Doctor doctor;
+
         if (businessType == ApprovalRecord.BusinessType.MULTI_SITE) {
             currentLevel = determineNextLevelForMultiSite(request.getBusinessId());
+            MultiSiteRegistration reg = multiSiteRegistrationRepository.findById(request.getBusinessId())
+                    .orElseThrow(() -> new RuntimeException("备案记录不存在"));
+            businessStartTime = reg.getStartTime();
+            businessEndTime = reg.getEndTime();
+            doctor = reg.getDoctor();
         } else {
             currentLevel = determineNextLevelForConsultation(request.getBusinessId());
+            ConsultationApplication app = consultationApplicationRepository.findById(request.getBusinessId())
+                    .orElseThrow(() -> new RuntimeException("会诊申请不存在"));
+            businessStartTime = app.getStartTime();
+            businessEndTime = app.getEndTime();
+            doctor = app.getDoctor();
+        }
+
+        if (result == ApprovalRecord.ApprovalResult.APPROVED) {
+            TimeRangeUtils.validateTimeRange(businessStartTime, businessEndTime, "审批对象时段");
+            ConflictCheckResult conflict = checkConflicts(doctor, businessStartTime, businessEndTime);
+            if (conflict.isHasConflict()) {
+                throw new RuntimeException("审批未通过：时段冲突，" + String.join("; ", conflict.getConflictDetails()));
+            }
         }
 
         if (businessType == ApprovalRecord.BusinessType.CONSULTATION
@@ -260,11 +299,25 @@ public class PracticeApprovalService {
         Doctor doctor = doctorRepository.findById(request.getDoctorId())
                 .orElseThrow(() -> new RuntimeException("医生不存在"));
 
+        if (request.getViolationTime() == null) {
+            throw new RuntimeException("违规时间不能为空");
+        }
+        if (request.getViolationTime().isAfter(LocalDateTime.now())) {
+            throw new RuntimeException("违规时间不能晚于当前时间");
+        }
+
+        Violation.ViolationType violationType;
+        try {
+            violationType = Violation.ViolationType.valueOf(request.getViolationType());
+        } catch (IllegalArgumentException e) {
+            throw new RuntimeException("无效的违规类型: " + request.getViolationType());
+        }
+
         Violation violation = Violation.builder()
                 .doctor(doctor)
                 .description(request.getDescription())
                 .violationTime(request.getViolationTime())
-                .violationType(Violation.ViolationType.valueOf(request.getViolationType()))
+                .violationType(violationType)
                 .handlingStatus(Violation.HandlingStatus.PENDING)
                 .build();
 
@@ -281,6 +334,7 @@ public class PracticeApprovalService {
     }
 
     public ConflictCheckResult checkConflictForDoctor(Long doctorId, LocalDateTime startTime, LocalDateTime endTime) {
+        TimeRangeUtils.validateTimeRange(startTime, endTime, "查询时段");
         Doctor doctor = doctorRepository.findById(doctorId)
                 .orElseThrow(() -> new RuntimeException("医生不存在"));
         return checkConflicts(doctor, startTime, endTime);
@@ -365,6 +419,15 @@ public class PracticeApprovalService {
         if (consultationReceiptRepository.findByApplicationId(request.getApplicationId()).isPresent()) {
             throw new RuntimeException("该会诊已存在回执记录");
         }
+
+        if (request.getActualArrivalTime() == null) {
+            throw new RuntimeException("实际到岗时间不能为空");
+        }
+        if (request.getActualArrivalTime().isAfter(LocalDateTime.now())) {
+            throw new RuntimeException("实际到岗时间不能晚于当前时间");
+        }
+
+        TimeRangeUtils.validateTimeRange(app.getStartTime(), app.getEndTime(), "原申请会诊时段");
 
         LocalDateTime deadline = app.getEndTime().plusHours(receiptDeadlineHours);
         boolean isOverdue = LocalDateTime.now().isAfter(deadline);

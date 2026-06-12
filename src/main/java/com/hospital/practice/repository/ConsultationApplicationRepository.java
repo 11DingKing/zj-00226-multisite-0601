@@ -15,10 +15,10 @@ public interface ConsultationApplicationRepository extends JpaRepository<Consult
     @Query("SELECT c FROM ConsultationApplication c WHERE c.doctor = :doctor " +
            "AND c.status IN :statuses " +
            "AND c.startTime < :endTime AND c.endTime > :startTime")
-    List<ConsultationApplication> findOverlapping(@Param("doctor") Doctor doctor,
-                                                   @Param("statuses") List<ConsultationApplication.ApplicationStatus> statuses,
-                                                   @Param("startTime") LocalDateTime startTime,
-                                                   @Param("endTime") LocalDateTime endTime);
+    List<ConsultationApplication> findPotentiallyOverlapping(@Param("doctor") Doctor doctor,
+                                                              @Param("statuses") List<ConsultationApplication.ApplicationStatus> statuses,
+                                                              @Param("startTime") LocalDateTime startTime,
+                                                              @Param("endTime") LocalDateTime endTime);
 
     @Query("SELECT COUNT(c) FROM ConsultationApplication c WHERE c.doctor = :doctor " +
            "AND c.status = :status " +

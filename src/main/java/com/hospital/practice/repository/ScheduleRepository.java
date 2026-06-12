@@ -13,7 +13,7 @@ public interface ScheduleRepository extends JpaRepository<Schedule, Long> {
 
     @Query("SELECT s FROM Schedule s WHERE s.doctor = :doctor " +
            "AND s.startTime < :endTime AND s.endTime > :startTime")
-    List<Schedule> findOverlapping(@Param("doctor") Doctor doctor,
-                                   @Param("startTime") LocalDateTime startTime,
-                                   @Param("endTime") LocalDateTime endTime);
+    List<Schedule> findPotentiallyOverlapping(@Param("doctor") Doctor doctor,
+                                              @Param("startTime") LocalDateTime startTime,
+                                              @Param("endTime") LocalDateTime endTime);
 }

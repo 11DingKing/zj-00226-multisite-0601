@@ -15,10 +15,10 @@ public interface MultiSiteRegistrationRepository extends JpaRepository<MultiSite
     @Query("SELECT m FROM MultiSiteRegistration m WHERE m.doctor = :doctor " +
            "AND m.status IN :statuses " +
            "AND m.startTime < :endTime AND m.endTime > :startTime")
-    List<MultiSiteRegistration> findOverlapping(@Param("doctor") Doctor doctor,
-                                                 @Param("statuses") List<MultiSiteRegistration.RegistrationStatus> statuses,
-                                                 @Param("startTime") LocalDateTime startTime,
-                                                 @Param("endTime") LocalDateTime endTime);
+    List<MultiSiteRegistration> findPotentiallyOverlapping(@Param("doctor") Doctor doctor,
+                                                           @Param("statuses") List<MultiSiteRegistration.RegistrationStatus> statuses,
+                                                           @Param("startTime") LocalDateTime startTime,
+                                                           @Param("endTime") LocalDateTime endTime);
 
     @Query("SELECT COUNT(m) FROM MultiSiteRegistration m WHERE m.doctor = :doctor " +
            "AND m.status = :status " +
